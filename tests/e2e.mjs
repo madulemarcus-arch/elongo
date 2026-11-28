@@ -1078,6 +1078,24 @@ assert.deepEqual(kept, { base: 4, cycle: 2, payouts: 4 });
 await tab(A, 'tour'); await openPay(manual[0] === 'Marcus' ? 'Alice' : 'Marcus');
 await A.fill('#modalBody input.vin', '10000'); await A.click('#modalBody [data-act=vers]');
 await A.waitForFunction(() => { const d = JSON.parse(localStorage.getItem('lisanga.demo.v1')); return d.payments.some(p => p.round === 4); });
+// the finished cycle shows in the calendar: who received, when, how much, and Excel files
+await tab(A, 'calendrier');
+await A.waitForSelector('details[data-sec=hist]');
+assert.equal(await A.locator('details[data-sec=hist] .hcycle').count(), 1, 'one finished cycle');
+await A.click('details[data-sec=hist] > summary'); await A.waitForSelector('details[data-sec=hist][open] .hcycle li');
+assert.equal(await A.locator('details[data-sec=hist] .hcycle li').count(), 4, 'its four tours');
+assert.deepEqual((await A.locator('details[data-sec=hist] .hcycle li .name').allTextContents()).map(x => x.trim()).sort(), same.slice().sort(), 'every member received once');
+assert.ok((await A.textContent('details[data-sec=hist] .hsum')).includes('4 tours'), 'summary of the cycle');
+const [dh] = await Promise.all([A.waitForEvent('download'), A.click('details[data-sec=hist] [data-act=histcsv]')]);
+assert.match(dh.suggestedFilename(), /^cycles-\d{4}-\d{2}-\d{2}\.csv$/);
+const hcsv = (await readFile(await dh.path())).toString('utf8').split('\r\n');
+assert.ok(hcsv[0].startsWith('﻿Cycle;Tour;Bénéficiaire;Date de remise;Montant remis (FC)'), 'cycles CSV header');
+assert.equal(hcsv.length, 5, 'header + four tours'); assert.ok(hcsv.slice(1).every(l => l.startsWith('1;')), 'all rows belong to cycle 1');
+const [dp] = await Promise.all([A.waitForEvent('download'), A.click('details[data-sec=hist] [data-act=histpay]')]);
+assert.match(dp.suggestedFilename(), /^versements-anciens-cycles-/);
+const pcsv = (await readFile(await dp.path())).toString('utf8');
+assert.ok(pcsv.startsWith('﻿Cycle;Date;Tour;Membre;Montant (FC);Moyen de paiement') && /\r\n1;/.test(pcsv), 'old versements CSV');
+await A.click('details[data-sec=hist] > summary');   // folded again for the next steps
 step('new cycle: start date, order suggestions, first/last, live on the other phone, history kept');
 
 // ---------- Administrators: every organizer has the principal's rights, including removing the principal ----------

@@ -669,3 +669,10 @@ dialog .keypad button:active { background: var(--coin-tint); }
 }
 :root[data-motion="off"] .pdots.shake { animation: none; }
 :root[data-motion="off"] .pdots i, :root[data-motion="off"] .keypad button { transition: none; }
+
+/* History of finished cycles (calendar) */
+.hist .hcycle { padding: 4px 0 14px; }
+.hist .hcycle + .hcycle { border-top: 1px solid var(--line); padding-top: 14px; }
+.hist .hcycle h4 { margin: 0; font-size: 1.02rem; }
+.hist .hsum { margin: 2px 0 8px; }
+.hist .hrow { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
