@@ -148,7 +148,7 @@
   // ---------- State ----------
   const S = {
     user: null, tontines: [], tid: null, cfg: null, view: '', arg: '',
-    allMembers: [], contacts: new Map(), pay: new Map(), out: new Map(), topics: [], msgs: [], journal: [], reactions: [],
+    allMembers: [], contacts: new Map(), pay: new Map(), out: new Map(), oldPay: [], oldOut: [], topics: [], msgs: [], journal: [], reactions: [],
     loaded: false, members: [], pending: [], preview: null,
   };
   const ui = { counts: {}, ringPct: 0, push: { supported: false, subscribed: false, permission: 'default' }, armed: '', draft: {}, authMode: null, copyText: '', topic: 'general', pending: null, att: new Map(), attBusy: new Set(), chatBusy: false, rec: null, rendered: '', seen: null, known: null };
@@ -288,11 +288,13 @@
     else if (name === 'contacts') S.contacts = new Map(rows.map(r => [r.member_id, r.phone]));
     else if (name === 'payments') {
       const base = rbOf(tid);   // earlier cycles stay in the database but are not part of the screens
+      S.oldPay = rows.filter(r => r.round < base);   // earlier cycles: kept for the history in the calendar
       const next = new Map(rows.filter(r => r.round >= base).map(r => [(r.round - base) + '_' + r.member_id, Object.assign({}, r, { round: r.round - base, amount: Number(r.amount) })]));
       if (S.loaded && !isAdmin()) next.forEach((v, k) => { const o = S.pay.get(k), n = nameOf(v.member_id); if (n && (!o || o.amount !== v.amount)) toast(v.amount >= S.cfg.amount ? n + ' a payé toute sa cotisation.' : n + ' a versé ' + money(v.amount) + ' sur ' + money(S.cfg.amount) + '.'); });
       S.pay = next; overlayPending();
     } else if (name === 'payouts') {
       const base = rbOf(tid);
+      S.oldOut = rows.filter(r => r.round < base);
       const next = new Map(rows.filter(r => r.round >= base).map(r => [r.round - base, Object.assign({}, r, { round: r.round - base, amount: Number(r.amount) })]));
       if (S.loaded && !isAdmin()) next.forEach((v, k) => { if (!S.out.has(k) && nameOf(v.member_id)) toast(nameOf(v.member_id) + ' a reçu la cagnotte.'); });
       S.out = next;
@@ -1024,6 +1026,52 @@
       <p class="hint" style="margin:10px 0 0">Touchez un jour pour voir son rapport : qui a versé et qui n'a pas versé.</p>
       <p class="calkey"><span><i class="tk">✓</i>Tour entièrement payé</span><span><i class="k cur"></i>Tour en cours</span><span><i class="k r0"></i>Tours à venir</span><span><i class="k served"></i>Remise faite</span><span><b class="cb">T2</b>Jour de remise</span></p>`;
   }
+  // ----- history of the finished cycles (calendar) -----
+  // Rounds of earlier cycles stay in the database (round < cycle_base). A cycle is rebuilt from the pots handed over, in order: every member
+  // receives once per cycle, so a member receiving a second time starts the next cycle. Members removed since are gone with their rows.
+  function cycleHistory() {
+    const outs = S.oldOut.slice().sort((x, y) => x.round - y.round), cycles = []; let cur = null, seen = new Set();
+    for (const o of outs) {
+      if (!cur || seen.has(o.member_id)) { cur = { n: cycles.length + 1, from: o.round, rounds: [] }; cycles.push(cur); seen = new Set(); }
+      seen.add(o.member_id); cur.rounds.push(o);
+    }
+    cycles.forEach(cy => {
+      cy.to = cy.rounds[cy.rounds.length - 1].round;
+      cy.out = cy.rounds.reduce((t, o) => t + Number(o.amount), 0);
+      cy.pays = S.oldPay.filter(p => p.round >= cy.from && p.round <= cy.to);
+      cy.in = cy.pays.reduce((t, p) => t + Number(p.amount), 0);
+      cy.start = cy.rounds[0].paid_on; cy.end = cy.rounds[cy.rounds.length - 1].paid_on;
+    });
+    return cycles;
+  }
+  function historyHtml(cycles) {
+    const roundIn = (cy, r) => cy.pays.filter(p => p.round === r).reduce((t, p) => t + Number(p.amount), 0);
+    const blocks = cycles.slice().reverse().map(cy => `<div class="hcycle"><div class="chead"><h4>Cycle ${cy.n}</h4><span class="sub">${esc(fmtShort(cy.start))} au ${esc(fmtShort(cy.end))}</span></div>
+      <p class="hint hsum"><b>${cy.rounds.length}</b> tour${cy.rounds.length > 1 ? 's' : ''} · cagnottes remises <b class="num">${money(cy.out)}</b> · cotisations encaissées <b class="num">${money(cy.in)}</b></p>
+      <ul class="list">${cy.rounds.map((o, i) => `<li class="row"><span class="rn num">${o.round - cy.from + 1}</span><div class="grow"><div class="name">${esc(nameOf(o.member_id) || 'Ancien membre')}</div><div class="sub">Remise le ${esc(fmtShort(o.paid_on))} · encaissé ${money(roundIn(cy, o.round))}</div></div><span class="pill done num">${money(Number(o.amount))}</span></li>`).join('')}</ul></div>`).join('');
+    return `<div><h3>Cycles précédents</h3>${blocks}<p class="hrow"><button type="button" class="mini" data-act="histcsv">Les cycles (Excel)</button> <button type="button" class="mini" data-act="histpay">Tous les versements (Excel)</button></p></div>`;
+  }
+  function downloadCsv(name, rows, toastMsg) {
+    const cell = v => { const s = String(v); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };   // ';' separator and BOM: opens correctly in French Excel
+    const blob = new Blob(['\ufeff' + rows.map(l => l.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), el = document.createElement('a');
+    el.href = URL.createObjectURL(blob); el.download = name + '-' + todayISO() + '.csv'; document.body.appendChild(el); el.click(); el.remove();
+    setTimeout(() => URL.revokeObjectURL(el.href), 2000); toast(toastMsg);
+  }
+  function exportHistory(kind) {
+    const c = S.cfg, cycles = cycleHistory(); if (!c || !cycles.length) { toast('Aucun cycle terminé à exporter.'); return; }
+    if (kind === 'cycles') {
+      const rows = [['Cycle', 'Tour', 'Bénéficiaire', 'Date de remise', 'Montant remis (' + c.currency + ')', 'Cotisations encaissées (' + c.currency + ')']];
+      cycles.forEach(cy => cy.rounds.forEach(o => rows.push([cy.n, o.round - cy.from + 1, nameOf(o.member_id) || 'Ancien membre', o.paid_on, Number(o.amount), cy.pays.filter(p => p.round === o.round).reduce((t, p) => t + Number(p.amount), 0)])));
+      downloadCsv('cycles', rows, 'Fichier des cycles enregistré.');
+    } else {
+      const rows = [['Cycle', 'Date', 'Tour', 'Membre', 'Montant (' + c.currency + ')', 'Moyen de paiement']];
+      cycles.forEach(cy => cy.pays.forEach(p => {
+        const log = Array.isArray(p.log) && p.log.length ? p.log : [{ a: p.amount, at: p.paid_on || '', m: '' }];
+        log.filter(e => !e.pending).forEach(e => rows.push([cy.n, e.at, p.round - cy.from + 1, nameOf(p.member_id) || 'Ancien membre', e.a, methodName(e.m)]));
+      }));
+      downloadCsv('versements-anciens-cycles', rows, 'Fichier des versements des anciens cycles enregistré.');
+    }
+  }
   function viewCal(D) {
     const c = S.cfg, me = myRow();
     if (!D.n) return '<section class="panel"><h2>Calendrier des tours</h2><p class="empty">Le calendrier apparaîtra quand les membres seront ajoutés.</p></section>';
@@ -1038,7 +1086,7 @@
       const pill = ov ? '<span class="pill done">Reçu</span>' : isCur ? '<span class="pill now">En cours</span>' : '<span class="pill">À venir</span>';
       return `<li class="row wrap calrow${isCur ? ' cur' : ''}${me && m.id === me.id ? ' is-me' : ''}"><span class="rn num">${r + 1}</span><div class="grow"><div class="name">${memberLink(m)}</div><div class="sub">Du ${esc(fmtShort(roundStart(c, r)))} au ${esc(fmtShort(roundEnd(c, r)))} · ${money(amtv)}</div></div>${pill}${!ov && isAdmin() ? `<button class="mini" data-act="swap" data-r="${r}" aria-label="Changer le bénéficiaire du tour ${r + 1}" title="Changer le bénéficiaire">🔀</button>` : ''}${ov && isAdmin() ? `<button class="mini danger${ui.armed === 'unserve:' + m.id ? ' armed' : ''}" data-act="unserve" data-id="${esc(m.id)}">${ui.armed === 'unserve:' + m.id ? 'Confirmer' : '↩ Annuler'}</button>` : ''}</li>`;
     }).join('') + '</ul>';
-    return `<section class="panel calx"><h2>Calendrier des tours</h2>${nextCards}${calGrid(D)}</section><section class="panel" style="margin-top:14px">${fold('calall', false, '<div><h3>Tous les tours</h3>' + list + '</div>', D.n)}</section>`;
+    return `<section class="panel calx"><h2>Calendrier des tours</h2>${nextCards}${calGrid(D)}</section><section class="panel" style="margin-top:14px">${fold('calall', false, '<div><h3>Tous les tours</h3>' + list + '</div>', D.n)}</section>${(() => { const h = cycleHistory(); return h.length ? `<section class="panel hist" style="margin-top:14px">${fold('hist', false, historyHtml(h), h.length)}</section>` : ''; })()}`;
   }
 
   // ----- live matrix -----
@@ -1607,6 +1655,8 @@
       if (act === 'exportpdf') { exportPdf(); return; }
       if (act === 'roundpdf') { exportRoundPdf(Number(($('rpSel') || {}).value)); return; }
       if (act === 'exportcsv') { exportCsv(); return; }
+      if (act === 'histcsv') { exportHistory('cycles'); return; }
+      if (act === 'histpay') { exportHistory('pays'); return; }
       if (act === 'cancelreq') { const r = myRow(); if (r) await B.remove('members', { id: r.id }); await bootstrap(); go('#/accueil'); return; }
       const D = derive();
       if (act === 'delmsg') {
